@@ -6,8 +6,24 @@ import "core:os"
 import "core:path/filepath"
 import "core:strings"
 
+Audio_Target :: enum {
+	Miniaudio,
+	SDL3,
+}
+
 Emit_Options :: struct {
 	package_name: string,
+	target:       Audio_Target,
+}
+
+audio_target_label :: proc(t: Audio_Target) -> string {
+	switch t {
+	case .Miniaudio:
+		return "miniaudio"
+	case .SDL3:
+		return "SDL3"
+	}
+	return "miniaudio"
 }
 
 generate_code :: proc(patch: Patch, opts := Emit_Options{}, allocator := context.allocator) -> string {
@@ -18,6 +34,8 @@ generate_code :: proc(patch: Patch, opts := Emit_Options{}, allocator := context
 
 	used := make(map[string]bool, context.temp_allocator)
 	used["engine"] = true
+	used["device"] = true
+	used["spec"] = true
 	used["out"] = true
 	used["sr"] = true
 	used["frames"] = true
@@ -96,16 +114,33 @@ generate_code :: proc(patch: Patch, opts := Emit_Options{}, allocator := context
 	if uses_rand {
 		fmt.sbprintf(&b, "import \"core:math/rand\"\n")
 	}
-	fmt.sbprintf(&b, "import ma \"vendor:miniaudio\"\n\n")
+	fmt.sbprintf(&b, "import ma \"vendor:miniaudio\"\n")
+	if opts.target == .SDL3 {
+		fmt.sbprintf(&b, "import sdl \"vendor:sdl3\"\n")
+	}
+	strings.write_string(&b, "\n")
 
-	fmt.sbprintf(&b, "%s :: proc(engine: ^ma.engine) {{\n", fn)
-	fmt.sbprintf(&b, "\tif engine == nil {{\n")
-	fmt.sbprintf(&b, "\t\treturn\n")
-	fmt.sbprintf(&b, "\t}}\n")
-	fmt.sbprintf(&b, "\tsr := ma.engine_get_sample_rate(engine)\n")
-	fmt.sbprintf(&b, "\tif sr == 0 {{\n")
-	fmt.sbprintf(&b, "\t\tsr = %d\n", int(DEFAULT_SAMPLE_RATE))
-	fmt.sbprintf(&b, "\t}}\n")
+	switch opts.target {
+	case .Miniaudio:
+		fmt.sbprintf(&b, "%s :: proc(engine: ^ma.engine) {{\n", fn)
+		fmt.sbprintf(&b, "\tif engine == nil {{\n")
+		fmt.sbprintf(&b, "\t\treturn\n")
+		fmt.sbprintf(&b, "\t}}\n")
+		fmt.sbprintf(&b, "\tsr := ma.engine_get_sample_rate(engine)\n")
+		fmt.sbprintf(&b, "\tif sr == 0 {{\n")
+		fmt.sbprintf(&b, "\t\tsr = %d\n", int(DEFAULT_SAMPLE_RATE))
+		fmt.sbprintf(&b, "\t}}\n")
+	case .SDL3:
+		fmt.sbprintf(&b, "%s :: proc(device: sdl.AudioDeviceID) {{\n", fn)
+		fmt.sbprintf(&b, "\tif device == 0 {{\n")
+		fmt.sbprintf(&b, "\t\treturn\n")
+		fmt.sbprintf(&b, "\t}}\n")
+		fmt.sbprintf(&b, "\tsr := u32(%d)\n", int(DEFAULT_SAMPLE_RATE))
+		fmt.sbprintf(&b, "\tspec: sdl.AudioSpec\n")
+		fmt.sbprintf(&b, "\tif sdl.GetAudioDeviceFormat(device, &spec, nil) && spec.freq > 0 {{\n")
+		fmt.sbprintf(&b, "\t\tsr = u32(spec.freq)\n")
+		fmt.sbprintf(&b, "\t}}\n")
+	}
 	dur := plan_duration(plan)
 	fmt.sbprintf(&b, "\tframes := int(math.ceil_f64(f64(sr) * %s))\n", fmt_plain(dur))
 	fmt.sbprintf(&b, "\tout := make([]f32, frames * 2)\n")
@@ -127,10 +162,15 @@ generate_code :: proc(patch: Patch, opts := Emit_Options{}, allocator := context
 			fmt.sbprintf(&b, "\tadd_mono_to_stereo(out, %s_buf)\n", names[i])
 		}
 	}
-	fmt.sbprintf(&b, "\tsubmit_pcm(engine, out, sr)\n")
+	switch opts.target {
+	case .Miniaudio:
+		fmt.sbprintf(&b, "\tsubmit_pcm(engine, out, sr)\n")
+	case .SDL3:
+		fmt.sbprintf(&b, "\tsubmit_pcm(device, out, sr)\n")
+	}
 	fmt.sbprintf(&b, "}}\n")
 
-	write_helpers(&b, need)
+	write_helpers(&b, need, opts.target)
 	return strings.to_string(b)
 }
 
@@ -409,11 +449,11 @@ emit_num_expr :: proc(expr: Num_Expr) -> string {
 	return inner
 }
 
-write_live_file :: proc(patch: Patch, dir: string) -> (path: string, ok: bool) {
+write_live_file :: proc(patch: Patch, dir: string, opts := Emit_Options{}) -> (path: string, ok: bool) {
 	os.make_directory(dir)
 	name := asset_file_name(patch, "odin", context.temp_allocator)
 	path, _ = filepath.join({dir, name}, context.temp_allocator)
-	src := generate_code(patch)
+	src := generate_code(patch, opts)
 	defer delete(src)
 	if err := os.write_entire_file(path, transmute([]u8)src); err != nil {
 		return "", false

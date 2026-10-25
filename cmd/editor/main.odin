@@ -67,6 +67,7 @@ App :: struct {
 	library_i:      i32,
 	status:         string,
 	code:           string,
+	target:         wb.Audio_Target,
 }
 
 main :: proc() {
@@ -139,7 +140,7 @@ refresh_code :: proc(app: ^App) {
 	if app.code != "" {
 		delete(app.code)
 	}
-	app.code = wb.generate_code(app.patch)
+	app.code = wb.generate_code(app.patch, {target = app.target})
 }
 
 set_status :: proc(app: ^App, s: string) {
@@ -410,14 +411,19 @@ draw :: proc(app: ^App) {
 		}
 	}
 	if button({836, 14, 70, 30}, "Live") {
-		path, ok := wb.write_live_file(app.patch, EXPORT_DIR)
+		path, ok := wb.write_live_file(app.patch, EXPORT_DIR, {target = app.target})
 		if ok {
 			set_status(app, fmt.tprintf("Wrote %s", path))
 		} else {
 			set_status(app, "Live export failed")
 		}
 	}
-	if button({914, 14, 70, 30}, "New") {
+	if button({914, 14, 110, 30}, fmt.tprintf("For %s", wb.audio_target_label(app.target))) {
+		app.target = .SDL3 if app.target == .Miniaudio else .Miniaudio
+		refresh_code(app)
+		set_status(app, fmt.tprintf("Live exports for %s", wb.audio_target_label(app.target)))
+	}
+	if button({1032, 14, 70, 30}, "New") {
 		wb.destroy_patch(&app.patch)
 		app.patch = wb.empty_patch()
 		app.selected = "out"
@@ -597,7 +603,8 @@ draw_inspector :: proc(app: ^App, r: rl.Rectangle) {
 draw_code :: proc(app: ^App, r: rl.Rectangle) {
 	rl.DrawLine(i32(r.x), i32(r.y), i32(r.x + r.width), i32(r.y), LINE)
 	rl.DrawText("PLAY PROC", i32(r.x + 14), i32(r.y + 10), 12, MUTED)
-	rl.DrawText("miniaudio Odin. Live writes play_*. Bake is a WAV fallback.", i32(r.x + 14), i32(r.y + 28), 12, MUTED)
+	sub := fmt.ctprintf("%s Odin. Live writes play_*. Bake is a WAV fallback.", wb.audio_target_label(app.target))
+	rl.DrawText(sub, i32(r.x + 14), i32(r.y + 28), 12, MUTED)
 	src := app.code
 	if len(src) > 1800 {
 		src = src[:1800]

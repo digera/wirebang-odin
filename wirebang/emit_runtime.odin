@@ -18,7 +18,7 @@ Helper_Need :: struct {
 }
 
 @(private)
-write_helpers :: proc(b: ^strings.Builder, need: Helper_Need) {
+write_helpers :: proc(b: ^strings.Builder, need: Helper_Need, target: Audio_Target) {
 	if need.osc {
 		strings.write_string(b, HELPER_RAMP)
 		strings.write_string(b, HELPER_WAVEFORM)
@@ -53,7 +53,12 @@ write_helpers :: proc(b: ^strings.Builder, need: Helper_Need) {
 	if need.add_stereo {
 		strings.write_string(b, HELPER_ADD_STEREO)
 	}
-	strings.write_string(b, HELPER_SUBMIT)
+	switch target {
+	case .Miniaudio:
+		strings.write_string(b, HELPER_SUBMIT)
+	case .SDL3:
+		strings.write_string(b, HELPER_SUBMIT_SDL3)
+	}
 }
 
 @(private)
@@ -375,5 +380,61 @@ submit_pcm :: proc(engine: ^ma.engine, frames: []f32, sr: u32) {
 		return
 	}
 	slot.used = true
+}
+`
+
+@(private)
+HELPER_SUBMIT_SDL3 :: `
+@(private="file")
+MAX_PLAYING :: 8
+
+// One stream per voice: SDL plays a stream's data in order, so overlapping
+// one-shots need separate streams bound to the same device for SDL to mix.
+@(private="file")
+g_streams: [MAX_PLAYING]^sdl.AudioStream
+
+@(private="file")
+g_device: sdl.AudioDeviceID
+
+@(private="file")
+submit_pcm :: proc(device: sdl.AudioDeviceID, frames: []f32, sr: u32) {
+	if device == 0 || len(frames) < 2 {
+		return
+	}
+	if device != g_device {
+		for &s in g_streams {
+			if s != nil {
+				sdl.DestroyAudioStream(s)
+				s = nil
+			}
+		}
+		g_device = device
+	}
+	slot := &g_streams[0]
+	for &s in g_streams {
+		if s == nil || sdl.GetAudioStreamQueued(s) == 0 {
+			slot = &s
+			break
+		}
+	}
+	spec := sdl.AudioSpec{format = .F32, channels = 2, freq = i32(sr)}
+	if slot^ == nil {
+		slot^ = sdl.CreateAudioStream(&spec, &spec)
+		if slot^ == nil {
+			return
+		}
+		if !sdl.BindAudioStream(device, slot^) {
+			sdl.DestroyAudioStream(slot^)
+			slot^ = nil
+			return
+		}
+	} else {
+		sdl.ClearAudioStream(slot^)
+		sdl.SetAudioStreamFormat(slot^, &spec, nil)
+	}
+	if !sdl.PutAudioStreamData(slot^, raw_data(frames), i32(len(frames) * size_of(f32))) {
+		return
+	}
+	sdl.FlushAudioStream(slot^)
 }
 `

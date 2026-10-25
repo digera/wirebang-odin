@@ -38,6 +38,44 @@ test_generate_code_is_play_proc :: proc(t: ^testing.T) {
 }
 
 @(test)
+test_generate_code_sdl3_target :: proc(t: ^testing.T) {
+	p := library_zap()
+	defer destroy_patch(&p)
+	src := generate_code(p, {target = .SDL3})
+	defer delete(src)
+	testing.expect(t, strings_contains(src, "import sdl \"vendor:sdl3\""))
+	testing.expect(t, strings_contains(src, "play_zap :: proc(device: sdl.AudioDeviceID)"))
+	testing.expect(t, strings_contains(src, "sdl.PutAudioStreamData"))
+	testing.expect(t, strings_contains(src, "ma.noise_config_init"))
+	testing.expect(t, !strings_contains(src, "ma.engine"))
+	testing.expect(t, !strings_contains(src, "ma.sound"))
+}
+
+@(test)
+test_parse_roundtrip_library_sdl3 :: proc(t: ^testing.T) {
+	for entry in LIBRARY {
+		p := entry.patch()
+		defer destroy_patch(&p)
+		src := generate_code(p, {package_name = "sounds", target = .SDL3})
+		defer delete(src)
+		got, ok := parse_code(src)
+		defer destroy_patch(&got)
+		testing.expectf(t, ok, "%s failed to parse", entry.label)
+		if !ok {
+			continue
+		}
+		testing.expect_value(t, len(got.nodes), len(p.nodes))
+		testing.expect_value(t, len(got.edges), len(p.edges))
+		testing.expect(t, is_patch(got))
+		ma_src := generate_code(got, {package_name = "sounds"})
+		defer delete(ma_src)
+		orig_src := generate_code(p, {package_name = "sounds"})
+		defer delete(orig_src)
+		testing.expectf(t, ma_src == orig_src, "%s changed after SDL3 round-trip", entry.label)
+	}
+}
+
+@(test)
 test_parse_sounds_zap_file :: proc(t: ^testing.T) {
 	data, err := os.read_entire_file("sounds/zap.odin", context.allocator)
 	if err != nil {
